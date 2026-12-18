@@ -106,3 +106,127 @@ error_with_close:
     errno = original_errno;
     return -1;
 }
+
+
+int serial_write_all(int fd, const uint8_t *buffer, size_t n)
+{
+    struct timespec ts;
+
+    struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+
+    size_t offset = 0;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts))
+    {
+        return -1;
+    }
+
+    uint64_t deadline =
+        ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL + UPDIX_HOST_SERIAL_TIMEOUT;
+
+    while (offset < n)
+    {
+        if (clock_gettime(CLOCK_MONOTONIC, &ts))
+        {
+            return -1;
+        }
+
+        uint64_t current_time = ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL;
+
+        if (current_time >= deadline)
+        {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+
+        ssize_t written_bytes = write(fd, buffer + offset, n - offset);
+
+        if (written_bytes > 0)
+        {
+            offset += written_bytes;
+        }
+
+        if (written_bytes == 0)
+        {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+
+        if (written_bytes == -1 && errno == EINTR)
+        {
+            continue;
+        }
+
+        if (written_bytes == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+            if (clock_gettime(CLOCK_MONOTONIC, &ts))
+            {
+                return -1;
+            }
+
+            current_time = ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL;
+
+            if (current_time >= deadline)
+            {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+
+            pfd.revents = 0;
+            int status = poll(&pfd, 1, deadline - current_time);
+
+            if (status > 0)
+            {
+                if (pfd.revents & POLLERR)
+                {
+                    errno = EIO;
+                    goto exception;
+                }
+
+                if (pfd.revents & POLLHUP)
+                {
+                    errno = EIO;
+                    goto exception;
+                }
+
+                if (pfd.revents & POLLNVAL)
+                {
+                    errno = EBADF;
+                    goto exception;
+                }
+
+                if (pfd.revents & POLLOUT)
+                {
+                    continue;
+                }
+
+                errno = EIO;
+            exception:
+                return -1;
+            }
+
+            if (status == 0)
+            {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+
+            if (status == -1 && errno == EINTR)
+            {
+                continue;
+            }
+
+            if (status == -1)
+            {
+                return -1;
+            }
+        }
+
+        if (written_bytes == -1)
+        {
+            return -1;
+        }
+    }
+
+    return 0;
+}
